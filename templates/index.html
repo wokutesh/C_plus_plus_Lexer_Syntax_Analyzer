@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>C++ Lexer and Parser </title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <!-- Monaco Editor Loader -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs/loader.min.js"></script>
+    
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+        
+        :root {
+            --accent: #22c55e;
+            --bg-dark: #020617;
+            --panel-bg: #0f172a;
+        }
+
+        body { 
+            font-family: 'Inter', sans-serif; 
+            background-color: var(--bg-dark); 
+            color: #f8fafc;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden; /* Prevent page scroll, force internal scroll */
+        }
+
+        /* Fixed Heights for Internal Components */
+        .main-container { height: calc(100vh - 65px); }
+        .editor-container { flex: 1; min-height: 0; }
+        .results-container { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+        .glass { background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.08); }
+        
+        /* Improved Visible Scrollbars */
+        .custom-scrollbar::-webkit-scrollbar { width: 8px; height: 8px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(0,0,0,0.2); }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; border: 2px solid transparent; background-clip: content-box; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #475569; border: 2px solid transparent; background-clip: content-box; }
+
+        .tab-active { border-bottom: 2px solid var(--accent); color: var(--accent); background: rgba(34, 197, 94, 0.05); }
+        
+        @keyframes pulse-green {
+            0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4); }
+            70% { box-shadow: 0 0 0 10px rgba(34, 197, 94, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+        .analyzing { animation: pulse-green 2s infinite; }
+        
+        #astImg { transition: transform 0.2s; max-width: none; }
+        #astImg:hover { cursor: zoom-in; }
+    </style>
+</head>
+<body>
+
+    <!-- Navbar -->
+    <nav class="h-[65px] border-b border-white/5 bg-slate-900/50 px-6 flex justify-between items-center z-10">
+        <div class="flex items-center gap-3">
+            <div class="bg-green-500 p-1.5 rounded-lg">
+                <i class="fas fa-microchip text-black text-lg"></i>
+            </div>
+            <h1 class="text-xl font-bold tracking-tight">C++<span class="text-green-500">LYZER</span> <span class="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-slate-400 ml-2 uppercase font-mono">PRO v1.0</span></h1>
+        </div>
+        
+        <div class="flex items-center gap-4">
+            <button onclick="document.getElementById('fileInput').click()" class="text-slate-400 hover:text-white text-sm font-medium transition-colors">
+                <i class="fas fa-file-import mr-2"></i> Import
+            </button>
+            <input type="file" id="fileInput" class="hidden" onchange="loadFile(event)">
+            <button id="runBtn" onclick="analyzeCode()" class="bg-green-500 hover:bg-green-600 text-slate-950 px-6 py-2 rounded-lg font-bold transition-all flex items-center gap-2 shadow-lg shadow-green-500/10">
+                <i class="fas fa-bolt"></i> ANALYZE
+            </button>
+        </div>
+    </nav>
+
+    <main class="main-container p-4 grid grid-cols-12 gap-4">
+        
+        <!-- Left: Code Editor -->
+        <div class="col-span-12 lg:col-span-7 flex flex-col gap-2 min-h-0">
+            <div class="flex justify-between items-center px-1">
+                <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest"><i class="fas fa-code mr-1"></i> Input Buffer</span>
+                <span id="editorStatus" class="text-[10px] text-green-500/70 font-mono">STATUS: READY</span>
+            </div>
+            <div id="monaco-editor" class="editor-container glass rounded-xl overflow-hidden shadow-2xl border border-white/5"></div>
+        </div>
+
+        <!-- Right: Results Panel -->
+        <div class="col-span-12 lg:col-span-5 flex flex-col gap-2 min-h-0">
+            <div class="flex justify-between items-center px-1">
+                <span class="text-[10px] font-bold text-slate-500 uppercase tracking-widest"><i class="fas fa-terminal mr-1"></i> Analysis Output</span>
+                <span id="parseTime" class="text-[10px] text-slate-500 font-mono">0ms</span>
+            </div>
+            
+            <div class="results-container glass rounded-xl shadow-2xl overflow-hidden">
+                <!-- Tab Headers -->
+                <div class="flex bg-slate-900/80 border-b border-white/5">
+                    <button onclick="switchTab('tokens')" id="tokenTab" class="flex-1 py-3 text-xs font-bold uppercase transition-all tab-active">
+                        Tokens <span id="tokenCount" class="ml-1 bg-slate-800 px-1.5 py-0.5 rounded text-[10px] text-slate-400">0</span>
+                    </button>
+                    <button onclick="switchTab('ast')" id="astTab" class="flex-1 py-3 text-xs font-bold uppercase transition-all text-slate-500 hover:text-slate-300">
+                        AST Visualization
+                    </button>
+                </div>
+
+                <!-- Token View (Scrolling Container) -->
+                <div id="tokenView" class="flex-1 overflow-y-auto custom-scrollbar bg-slate-900/20">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="sticky top-0 bg-slate-900/95 backdrop-blur shadow-sm z-10">
+                            <tr class="text-slate-500 text-[10px] uppercase font-bold">
+                                <th class="px-6 py-3 border-b border-white/5">Type</th>
+                                <th class="px-6 py-3 border-b border-white/5">Lexeme</th>
+                                <th class="px-6 py-3 border-b border-white/5 text-right">Line</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tokenBody" class="font-mono text-xs divide-y divide-white/5">
+                            <tr>
+                                <td colspan="3" class="px-6 py-20 text-center text-slate-600 italic">
+                                    Awaiting code input for analysis...
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- AST View (Scrolling Container) -->
+                <div id="astView" class="hidden flex-1 overflow-auto custom-scrollbar bg-white/[0.01] relative p-4">
+                    <div id="astPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center">
+                        <i class="fas fa-share-nodes text-3xl text-slate-800 mb-2"></i>
+                        <p class="text-slate-600 text-xs">AST Graph will render here</p>
+                    </div>
+                    <img id="astImg" src="" alt="AST" class="hidden mx-auto rounded">
+                </div>
+
+                <!-- Terminal-like Footer -->
+                <div class="bg-black/60 border-t border-white/5 px-4 py-2 font-mono text-[10px] flex justify-between items-center">
+                    <div class="flex gap-4 items-center">
+                        <span id="logStatus" class="flex items-center gap-1.5">
+                            <span class="w-1.5 h-1.5 rounded-full bg-green-500"></span>
+                            <span class="text-slate-400 uppercase">System Idle</span>
+                        </span>
+                    </div>
+                    <div class="text-slate-600">LN 1, COL 1</div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        let editor;
+
+        require.config({ paths: { vs: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.44.0/min/vs' } });
+        require(['vs/editor/editor.main'], function () {
+            editor = monaco.editor.create(document.getElementById('monaco-editor'), {
+                value: `// Sample Code\nint main() {\n    int count = 10;\n    float pi = 3.14;\n\n    if (count > 5) {\n        std::cout << "Large Value";\n    }\n\n    for (int i = 0; i < 5; i++) {\n        count++;\n    }\n\n    return 0;\n}`,
+                language: 'cpp',
+                theme: 'vs-dark',
+                automaticLayout: true,
+                fontSize: 14,
+                fontFamily: 'JetBrains Mono',
+                minimap: { enabled: true },
+                padding: { top: 20 },
+                lineNumbers: 'on',
+                roundedSelection: true,
+                cursorSmoothCaretAnimation: "on",
+                smoothScrolling: true
+            });
+        });
+
+        function switchTab(tab) {
+            const tokenView = document.getElementById('tokenView');
+            const astView = document.getElementById('astView');
+            const tokenTab = document.getElementById('tokenTab');
+            const astTab = document.getElementById('astTab');
+
+            if (tab === 'tokens') {
+                tokenView.classList.remove('hidden');
+                astView.classList.add('hidden');
+                tokenTab.className = "flex-1 py-3 text-xs font-bold uppercase transition-all tab-active";
+                astTab.className = "flex-1 py-3 text-xs font-bold uppercase transition-all text-slate-500 hover:text-slate-300";
+            } else {
+                astView.classList.remove('hidden');
+                tokenView.classList.add('hidden');
+                astTab.className = "flex-1 py-3 text-xs font-bold uppercase transition-all tab-active";
+                tokenTab.className = "flex-1 py-3 text-xs font-bold uppercase transition-all text-slate-500 hover:text-slate-300";
+            }
+        }
+
+        async function analyzeCode() {
+            const startTime = performance.now();
+            const btn = document.getElementById('runBtn');
+            const code = editor.getValue();
+            
+            btn.classList.add('analyzing');
+            btn.innerHTML = `<i class="fas fa-sync fa-spin"></i> RUNNING`;
+            document.getElementById('logStatus').innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse"></span> <span class="text-slate-400 uppercase">Analyzing...</span>`;
+
+            try {
+                const response = await fetch('/analyze', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ code })
+                });
+                const data = await response.json();
+
+                const tokenBody = document.getElementById('tokenBody');
+                tokenBody.innerHTML = '';
+                data.tokens.forEach(t => {
+                    const row = `<tr class="hover:bg-white/[0.03] transition-colors group">
+                        <td class="px-6 py-2.5 text-green-500 font-bold tracking-tight">${t.type}</td>
+                        <td class="px-6 py-2.5 text-slate-200">${t.value}</td>
+                        <td class="px-6 py-2.5 text-right text-slate-600 group-hover:text-slate-400">${t.line}</td>
+                    </tr>`;
+                    tokenBody.innerHTML += row;
+                });
+                document.getElementById('tokenCount').innerText = data.tokens.length;
+
+                if(data.success) {
+                    const astImg = document.getElementById('astImg');
+                    const astPlaceholder = document.getElementById('astPlaceholder');
+                    astImg.src = data.ast_image + "?t=" + new Date().getTime();
+                    astImg.classList.remove('hidden');
+                    astPlaceholder.classList.add('hidden');
+                    document.getElementById('logStatus').innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-green-500"></span> <span class="text-slate-400 uppercase">Analysis Complete</span>`;
+                } else {
+                    document.getElementById('logStatus').innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-red-500"></span> <span class="text-slate-400 uppercase">Syntax Error</span>`;
+                    alert("Syntax Error:\n" + data.error);
+                }
+            } catch (err) {
+                document.getElementById('logStatus').innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-red-500"></span> <span class="text-slate-400 uppercase">Server Error</span>`;
+            } finally {
+                btn.classList.remove('analyzing');
+                btn.innerHTML = `<i class="fas fa-bolt"></i> ANALYZE`;
+                const endTime = performance.now();
+                document.getElementById('parseTime').innerText = `${Math.round(endTime - startTime)}ms`;
+            }
+        }
+
+        function loadFile(event) {
+            const file = event.target.files[0];
+            const reader = new FileReader();
+            reader.onload = (e) => editor.setValue(e.target.result);
+            reader.readAsText(file);
+        }
+    </script>
+</body>
+</html>
